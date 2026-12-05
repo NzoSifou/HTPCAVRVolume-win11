@@ -209,6 +209,27 @@
                     </tk:SettingsExpander.Items>
                 </tk:SettingsExpander>
 
+                <!-- Option > Channel Level on the remote: one trim per channel -->
+                <tk:SettingsExpander x:Name="ChannelExpander"
+                                     Header="Channel levels"
+                                     Description=""
+                                     IsExpanded="False">
+                    <tk:SettingsExpander.HeaderIcon>
+                        <FontIcon Glyph="&#xE7F5;" />
+                    </tk:SettingsExpander.HeaderIcon>
+                    <tk:SettingsExpander.Resources>
+                        <!-- A trim runs both ways from 0, so a track filled in from the left would
+                             read as a level rising from -12. The filled part is drawn over the full
+                             track, and both are translucent, so any colour given to it shows up as a
+                             brighter left half: it has to be transparent for the track to read as one,
+                             leaving the thumb alone to say where the channel sits against the tick at 0. -->
+                        <SolidColorBrush x:Key="SliderTrackValueFill" Color="Transparent" />
+                        <SolidColorBrush x:Key="SliderTrackValueFillPointerOver" Color="Transparent" />
+                        <SolidColorBrush x:Key="SliderTrackValueFillPressed" Color="Transparent" />
+                        <SolidColorBrush x:Key="SliderTrackValueFillDisabled" Color="Transparent" />
+                    </tk:SettingsExpander.Resources>
+                </tk:SettingsExpander>
+
                 <!-- On-screen display -->
                 <tk:SettingsExpander x:Name="OverlayExpander"
                                      Header="On-screen display"

@@ -222,6 +222,10 @@ namespace HTPCAVRVolume.Background
                     _controller.ToggleMute();
                     break;
 
+                case "channel":
+                    _device?.SetChannelLevel(request.Name, request.Number);
+                    break;
+
                 case "power":
                     if (_device != null && Enum.TryParse(request.Name, out Zone target))
                     {
@@ -593,6 +597,24 @@ namespace HTPCAVRVolume.Background
             return names;
         }
 
+        private ChannelLevel[] ChannelLevels()
+        {
+            System.Collections.Generic.IReadOnlyList<System.Collections.Generic.KeyValuePair<string, double>> levels =
+                _device?.ChannelLevels;
+            if (levels == null)
+            {
+                return new ChannelLevel[0];
+            }
+
+            ChannelLevel[] channels = new ChannelLevel[levels.Count];
+            for (int i = 0; i < levels.Count; i++)
+            {
+                channels[i] = new ChannelLevel { Code = levels[i].Key, Decibels = levels[i].Value };
+            }
+
+            return channels;
+        }
+
         /// <summary>Whether each zone we offer is switched on, in the order we offer them.</summary>
         private bool[] ZonePowers()
         {
@@ -629,6 +651,7 @@ namespace HTPCAVRVolume.Background
                 Zone = _settings.ActiveZone.ToString(),
                 Zones = ZoneNames(),
                 ZonePower = ZonePowers(),
+                Channels = ChannelLevels(),
                 Quantum = _device?.VolumeQuantum ?? 0.5,
                 MaxVolume = _settings.MaxVolume,
                 Decibels = _settings.OsdDecibels,
