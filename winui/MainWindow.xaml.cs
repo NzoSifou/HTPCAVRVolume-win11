@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
+using CommunityToolkit.WinUI.Controls;
 using System.Globalization;
 using System.Threading;
 using HTPCAVRVolume.Ipc;
@@ -36,6 +38,20 @@ namespace HTPCAVRVolume
         private AppWindow _appWindow;
         private State _state = new State();
         private string _zonesShown = string.Empty;
+        private string _channelsShown = null;
+        private readonly Dictionary<string, Slider> _channelSliders = new Dictionary<string, Slider>();
+        private readonly Dictionary<string, TextBlock> _channelValues = new Dictionary<string, TextBlock>();
+
+        /// <summary>
+        /// While a channel's slider is being moved it is the authority, not the receiver. The
+        /// states coming back describe positions it has already left, and a slider set back to
+        /// one of them mid-drag stays behind by the difference, because a drag moves it by the
+        /// pointer's travel rather than to the pointer: dragging back to 0 used to stop at +1.
+        /// </summary>
+        private const int ChannelHoldMs = 1500;
+
+        private readonly Dictionary<string, int> _channelTouched = new Dictionary<string, int>();
+        private DispatcherQueueTimer _channelSettle;
         private bool _updatingUi;
         private bool _decibels = true;
 
@@ -205,6 +221,7 @@ namespace HTPCAVRVolume
                 ShowVolume();
                 ShowSummaries();
                 ShowStatus();
+                ShowChannels();
                 ShowAvailability();
             }
             finally
@@ -440,6 +457,164 @@ namespace HTPCAVRVolume
             BehaviourExpander.IsEnabled = live;
             OverlayExpander.IsEnabled = live;
             WindowExpander.IsEnabled = live;
+
+            // The trims belong to the main zone and are only answered for while it is on.
+            ChannelExpander.IsEnabled = live && MainZoneOn();
+        }
+
+        private bool MainZoneOn()
+        {
+            int index = Array.IndexOf(_state.Zones ?? new[] { "Main" }, "Main");
+            return _state.ZonePower != null && index >= 0 && index < _state.ZonePower.Length && _state.ZonePower[index];
+        }
+
+        /// <summary>
+        /// One row per channel the receiver lists, rebuilt only when that list changes: which
+        /// channels there are depends on the speakers it is set up for, so it is never assumed.
+        /// </summary>
+        private void ShowChannels()
+        {
+            ChannelLevel[] channels = _state.Channels ?? new ChannelLevel[0];
+
+            List<string> codes = new List<string>(channels.Length);
+            foreach (ChannelLevel channel in channels)
+            {
+                codes.Add(channel.Code);
+            }
+
+            string signature = string.Join(",", codes);
+            if (signature != _channelsShown)
+            {
+                _channelsShown = signature;
+                ChannelExpander.Items.Clear();
+                _channelSliders.Clear();
+                _channelValues.Clear();
+
+                foreach (ChannelLevel channel in channels)
+                {
+                    ChannelExpander.Items.Add(BuildChannelRow(channel.Code));
+                }
+            }
+
+            int trimmed = 0;
+            foreach (ChannelLevel channel in channels)
+            {
+                bool held = _channelTouched.TryGetValue(channel.Code, out int touched) &&
+                            unchecked(Environment.TickCount - touched) < ChannelHoldMs;
+
+                if (!held && _channelSliders.TryGetValue(channel.Code, out Slider slider) &&
+                    Math.Abs(slider.Value - channel.Decibels) > 0.001)
+                {
+                    slider.Value = channel.Decibels;
+                }
+
+                if (!held && _channelValues.TryGetValue(channel.Code, out TextBlock value))
+                {
+                    value.Text = FormatTrim(channel.Decibels);
+                }
+
+                if (Math.Abs(channel.Decibels) > 0.001)
+                {
+                    trimmed++;
+                }
+            }
+
+            ChannelExpander.Description = channels.Length == 0
+                ? "Main zone · nothing reported by the receiver yet"
+                : "Main zone · " + channels.Length + " channels" +
+                  (trimmed == 0 ? ", all at 0 dB" : ", " + trimmed + " trimmed");
+        }
+
+        private SettingsCard BuildChannelRow(string code)
+        {
+            Slider slider = new Slider
+            {
+                Minimum = -12,
+                Maximum = 12,
+                StepFrequency = 0.5,
+                SmallChange = 0.5,
+                LargeChange = 1,
+
+                // Ticks at -12, 0 and +12: the middle one is the 0 dB mark.
+                TickFrequency = 12,
+                TickPlacement = Microsoft.UI.Xaml.Controls.Primitives.TickPlacement.Outside,
+                IsThumbToolTipEnabled = false,
+                Width = 210,
+                VerticalAlignment = VerticalAlignment.Center,
+                Tag = code
+            };
+            slider.ValueChanged += OnChannelChanged;
+
+            TextBlock value = new TextBlock
+            {
+                Width = 58,
+                TextAlignment = TextAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Center,
+                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+            };
+
+            _channelSliders[code] = slider;
+            _channelValues[code] = value;
+
+            StackPanel row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+            row.Children.Add(slider);
+            row.Children.Add(value);
+
+            return new SettingsCard { Header = ChannelName(code), Content = row };
+        }
+
+        private static string FormatTrim(double decibels)
+        {
+            if (Math.Abs(decibels) < 0.001)
+            {
+                return "0 dB";
+            }
+
+            return decibels.ToString("+0.#;\u22120.#", CultureInfo.CurrentCulture) + " dB";
+        }
+
+        /// <summary>The receiver's channel codes, in words; an unknown one is shown as it comes.</summary>
+        private static string ChannelName(string code)
+        {
+            switch (code)
+            {
+                case "FL": return "Front left";
+                case "FR": return "Front right";
+                case "C": return "Center";
+                case "SW": return "Subwoofer";
+                case "SW1": return "Subwoofer 1";
+                case "SW2": return "Subwoofer 2";
+                case "SW3": return "Subwoofer 3";
+                case "SW4": return "Subwoofer 4";
+                case "SL": return "Surround left";
+                case "SR": return "Surround right";
+                case "SB": return "Surround back";
+                case "SBL": return "Surround back left";
+                case "SBR": return "Surround back right";
+                case "FHL": return "Front height left";
+                case "FHR": return "Front height right";
+                case "FWL": return "Front wide left";
+                case "FWR": return "Front wide right";
+                case "TFL": return "Top front left";
+                case "TFR": return "Top front right";
+                case "TML": return "Top middle left";
+                case "TMR": return "Top middle right";
+                case "TRL": return "Top rear left";
+                case "TRR": return "Top rear right";
+                case "RHL": return "Rear height left";
+                case "RHR": return "Rear height right";
+                case "FDL": return "Front Dolby left";
+                case "FDR": return "Front Dolby right";
+                case "SDL": return "Surround Dolby left";
+                case "SDR": return "Surround Dolby right";
+                case "BDL": return "Back Dolby left";
+                case "BDR": return "Back Dolby right";
+                case "SHL": return "Surround height left";
+                case "SHR": return "Surround height right";
+                case "TS": return "Top surround";
+                case "CH": return "Center height";
+                default: return code;
+            }
         }
 
         private static string FriendlyDevice(string device)
@@ -626,6 +801,55 @@ namespace HTPCAVRVolume
                 && _state.ZonePower[index];
 
             _client.Send(new Request { Verb = "power", Name = zone, Value = on ? "False" : "True" });
+        }
+
+        private void OnChannelChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+        {
+            if (!(sender is Slider slider) || !(slider.Tag is string code))
+            {
+                return;
+            }
+
+            if (_channelValues.TryGetValue(code, out TextBlock value))
+            {
+                value.Text = FormatTrim(e.NewValue);
+            }
+
+            if (!_updatingUi)
+            {
+                _channelTouched[code] = Environment.TickCount;
+                SettleChannelsLater();
+                _client.Send(new Request { Verb = "channel", Name = code, Number = e.NewValue });
+            }
+        }
+
+        /// <summary>
+        /// Once the sliders have been left alone, shows what the receiver last said, in case it
+        /// settled somewhere other than where it was asked to go.
+        /// </summary>
+        private void SettleChannelsLater()
+        {
+            if (_channelSettle == null)
+            {
+                _channelSettle = _dispatcher.CreateTimer();
+                _channelSettle.IsRepeating = false;
+                _channelSettle.Interval = TimeSpan.FromMilliseconds(ChannelHoldMs + 100);
+                _channelSettle.Tick += (sender, e) =>
+                {
+                    _updatingUi = true;
+                    try
+                    {
+                        ShowChannels();
+                    }
+                    finally
+                    {
+                        _updatingUi = false;
+                    }
+                };
+            }
+
+            _channelSettle.Stop();
+            _channelSettle.Start();
         }
 
         private void OnZoneChanged(object sender, SelectionChangedEventArgs e)

@@ -41,6 +41,21 @@ namespace HTPCAVRVolume.AVRDevices
         /// </summary>
         private const string MainPowerPrefix = "ZM";
 
+        /// <summary>
+        /// Channel Level, from the Option menu: CV? answers one line per channel, CVFL 50 meaning
+        /// 0 dB, 38 to 62 for -12 to +12, a third digit for the half step -- and then CVEND. Any
+        /// change, made here or with the remote, makes the receiver send the whole list again to
+        /// every open session, so each list is the complete truth at the time it was sent.
+        /// </summary>
+        private const string ChannelPrefix = "CV";
+
+        private const string ChannelEnd = "CVEND";
+
+        private const double ChannelZero = 50.0;
+
+        /// <summary>How long a command may wait for its list before it is taken as lost.</summary>
+        private const int ChannelAnswerMs = 3000;
+
         /// <summary>How long after changing a zone's Limit its level is still being watched.</summary>
         private const int LimitWatchMs = 5000;
 
@@ -75,6 +90,16 @@ namespace HTPCAVRVolume.AVRDevices
         /// button for each and they all have to be right before anyone presses one.
         /// </summary>
         private readonly Dictionary<Zone, bool> _power = new Dictionary<Zone, bool>();
+
+        // Channel levels as the receiver last listed them, in wire units (50 = 0 dB).
+        private readonly List<KeyValuePair<string, double>> _channels = new List<KeyValuePair<string, double>>();
+
+        // The list being received, until CVEND says it is complete.
+        private readonly List<KeyValuePair<string, double>> _channelList = new List<KeyValuePair<string, double>>();
+
+        // Every command that will be answered with a whole list, oldest first: the channel it
+        // set, or an empty string for a query. A list answers the oldest of them.
+        private readonly List<KeyValuePair<string, int>> _channelAnswers = new List<KeyValuePair<string, int>>();
         private int _lastCommandTicks;
         private int _volumeAnswersPending;
 
@@ -147,6 +172,156 @@ namespace HTPCAVRVolume.AVRDevices
                     return zones;
                 }
             }
+        }
+
+        public IReadOnlyList<KeyValuePair<string, double>> ChannelLevels
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    List<KeyValuePair<string, double>> levels = new List<KeyValuePair<string, double>>(_channels.Count);
+                    foreach (KeyValuePair<string, double> channel in _channels)
+                    {
+                        levels.Add(new KeyValuePair<string, double>(channel.Key, channel.Value - ChannelZero));
+                    }
+
+                    return levels;
+                }
+            }
+        }
+
+        public void SetChannelLevel(string channel, double decibels)
+        {
+            if (string.IsNullOrEmpty(channel))
+            {
+                return;
+            }
+
+            double trim = Math.Max(-12, Math.Min(12, Math.Round(decibels * 2, MidpointRounding.AwayFromZero) / 2));
+            double wire = trim + ChannelZero;
+
+            lock (_gate)
+            {
+                // Taken as true straight away, so the slider is not pulled back while the
+                // receiver is still answering the steps it was dragged through.
+                int index = IndexOfChannel(_channels, channel);
+                if (index < 0)
+                {
+                    return;
+                }
+
+                _channels[index] = new KeyValuePair<string, double>(channel, wire);
+                _lastCommandTicks = Environment.TickCount;
+
+                // Keyed by channel: while a slider is being dragged only its newest position
+                // waits in the queue, and a command that replaced a queued one is not owed a
+                // list of its own.
+                if (_link.Send(ChannelPrefix + channel + " " + Encode(wire, Zone.Main), ChannelPrefix + channel))
+                {
+                    _channelAnswers.Add(new KeyValuePair<string, int>(channel, Environment.TickCount));
+                }
+            }
+
+            StatusChanged?.Invoke(this, new AvrStatusEventArgs(false, false, false, false, false, true));
+        }
+
+        /// <summary>Asks for the channel list, unless a request for it is already on its way.</summary>
+        private void AskChannels()
+        {
+            lock (_gate)
+            {
+                foreach (KeyValuePair<string, int> waiting in _channelAnswers)
+                {
+                    if (waiting.Key.Length == 0 && unchecked(Environment.TickCount - waiting.Value) < ChannelAnswerMs)
+                    {
+                        return;
+                    }
+                }
+
+                if (_link.Send(ChannelPrefix + "?", ChannelPrefix + "?"))
+                {
+                    _channelAnswers.Add(new KeyValuePair<string, int>(string.Empty, Environment.TickCount));
+                }
+            }
+        }
+
+        private static int IndexOfChannel(List<KeyValuePair<string, double>> list, string channel)
+        {
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (string.Equals(list[i].Key, channel, StringComparison.Ordinal))
+                {
+                    return i;
+                }
+            }
+
+            return -1;
+        }
+
+        /// <summary>
+        /// Takes one line of a channel list. The list is applied when CVEND closes it, and it
+        /// answers the oldest command still waiting. A channel with newer commands of its own
+        /// still on their way keeps the level it was last set to: what this list says about it
+        /// is already out of date.
+        /// </summary>
+        /// <returns>True when what we report about the channels has changed.</returns>
+        /// <remarks>Caller holds the lock.</remarks>
+        private bool TakeChannelLine(string line)
+        {
+            if (line != ChannelEnd)
+            {
+                int space = line.IndexOf(' ');
+                if (space <= ChannelPrefix.Length)
+                {
+                    return false;
+                }
+
+                double? level = ParseLevel(line.Substring(space + 1));
+                if (level.HasValue)
+                {
+                    _channelList.Add(new KeyValuePair<string, double>(line.Substring(ChannelPrefix.Length, space - ChannelPrefix.Length), level.Value));
+                }
+
+                return false;
+            }
+
+            // A command that never got its list should not hold its channel still for ever.
+            int now = Environment.TickCount;
+            _channelAnswers.RemoveAll(waiting => unchecked(now - waiting.Value) > ChannelAnswerMs);
+
+            if (_channelAnswers.Count > 0)
+            {
+                _channelAnswers.RemoveAt(0);
+            }
+
+            List<KeyValuePair<string, double>> fresh = new List<KeyValuePair<string, double>>(_channelList.Count);
+            foreach (KeyValuePair<string, double> channel in _channelList)
+            {
+                double level = channel.Value;
+                if (_channelAnswers.Exists(waiting => waiting.Key == channel.Key))
+                {
+                    int held = IndexOfChannel(_channels, channel.Key);
+                    if (held >= 0)
+                    {
+                        level = _channels[held].Value;
+                    }
+                }
+
+                fresh.Add(new KeyValuePair<string, double>(channel.Key, level));
+            }
+
+            _channelList.Clear();
+
+            bool changed = fresh.Count != _channels.Count;
+            for (int i = 0; !changed && i < fresh.Count; i++)
+            {
+                changed = fresh[i].Key != _channels[i].Key || Math.Abs(fresh[i].Value - _channels[i].Value) > 0.01;
+            }
+
+            _channels.Clear();
+            _channels.AddRange(fresh);
+            return changed;
         }
 
         public bool? PowerOf(Zone zone)
@@ -395,6 +570,7 @@ namespace HTPCAVRVolume.AVRDevices
                 }
 
                 Ask(_zone);
+                AskChannels();
             }
             else if (e.State == AvrLinkState.Disconnected)
             {
@@ -402,6 +578,12 @@ namespace HTPCAVRVolume.AVRDevices
                 lock (_gate)
                 {
                     _power.Clear();
+
+                    // Nothing said about the channels can be trusted once the session is gone,
+                    // and nothing we were waiting for will arrive.
+                    _channels.Clear();
+                    _channelList.Clear();
+                    _channelAnswers.Clear();
                     hadVolume = _volume.HasValue;
                     _volume = null;
 
@@ -445,33 +627,53 @@ namespace HTPCAVRVolume.AVRDevices
             bool maximumChanged = false;
             bool displayChanged = false;
             bool zonesChanged = false;
+            bool channelsChanged = false;
             bool external;
+
+            // A new sound mode or input can come with other channels or other levels, and the
+            // main zone coming on is when the list can first be had at all.
+            if (line.StartsWith("MS", StringComparison.Ordinal) || line.StartsWith("SI", StringComparison.Ordinal) ||
+                line == MainPowerPrefix + "ON")
+            {
+                AskChannels();
+            }
 
             lock (_gate)
             {
                 external = unchecked(Environment.TickCount - _lastCommandTicks) > SelfEchoWindowMs;
 
-                // Anything said under a zone's prefix proves that zone is there, whatever the
-                // rest of the line turns out to be about.
-                Zone? spoken = ZoneOfLine(line);
-                if (spoken.HasValue && _zones.Add(spoken.Value))
+                if (line.StartsWith(ChannelPrefix, StringComparison.Ordinal))
                 {
-                    zonesChanged = true;
+                    channelsChanged = TakeChannelLine(line);
+                    if (!channelsChanged)
+                    {
+                        return;
+                    }
                 }
-
-                bool understood = Interpret(line, ref volumeChanged, ref muteChanged,
-                    ref maximumChanged, ref displayChanged, ref zonesChanged);
-
-                if (!understood && !zonesChanged)
+                else
                 {
-                    return;
+                    // Anything said under a zone's prefix proves that zone is there, whatever
+                    // the rest of the line turns out to be about.
+                    Zone? spoken = ZoneOfLine(line);
+                    if (spoken.HasValue && _zones.Add(spoken.Value))
+                    {
+                        zonesChanged = true;
+                    }
+
+                    bool understood = Interpret(line, ref volumeChanged, ref muteChanged,
+                        ref maximumChanged, ref displayChanged, ref zonesChanged);
+
+                    if (!understood && !zonesChanged)
+                    {
+                        return;
+                    }
                 }
             }
 
-            if (volumeChanged || muteChanged || maximumChanged || displayChanged || zonesChanged)
+            if (volumeChanged || muteChanged || maximumChanged || displayChanged || zonesChanged || channelsChanged)
             {
                 StatusChanged?.Invoke(this, new AvrStatusEventArgs(
-                    volumeChanged, muteChanged, external, displayChanged, zonesChanged));
+                    volumeChanged, muteChanged, external, displayChanged, zonesChanged, channelsChanged));
             }
         }
 

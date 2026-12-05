@@ -67,6 +67,13 @@ namespace HTPCAVRVolume.AVRDevices
         {
         }
 
+        public IReadOnlyList<KeyValuePair<string, double>> ChannelLevels { get; } =
+            new KeyValuePair<string, double>[0];
+
+        public void SetChannelLevel(string channel, double decibels)
+        {
+        }
+
         public double? Volume => null;
 
         public double? MaxVolume => null;

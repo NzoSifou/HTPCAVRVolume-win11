@@ -127,6 +127,29 @@ own status report `Relative` too. So the preference is remembered per zone but o
 zone being entered wants the volume written differently from how it is being written now. Moving
 between two zones that agree sends nothing at all.
 
+## Channel levels
+
+What the remote calls Option > Channel Level: a trim from -12 to +12 dB on each channel of the
+main zone, by half steps. `CV?` answers one line per channel -- `CVFL 50` is 0 dB, 38 to 62 runs
+from -12 to +12, a third digit is the half step -- and then `CVEND`. Which channels appear depends
+on the speakers the receiver is set up for, so the window builds one slider per channel it is
+told about and assumes none.
+
+Any change, made here or with the remote, makes the receiver send the whole list again to every
+open session, so each list is the complete truth when it is sent. Each command is answered by
+one list, oldest first; while newer commands for a channel are still on their way, what a list
+says about that channel is already out of date and is not applied.
+
+The window has the same problem one step later: the states it is sent describe positions a
+slider being dragged has already left, and a slider set back to one of them mid-drag stays behind
+by the difference, because a drag moves it by the pointer's travel rather than to the pointer.
+Dragging back to 0 used to stop at +1. A slider the user has just moved is therefore left alone
+for a moment and brought into line once it is still.
+
+The track is drawn the same on both sides of the thumb, with a tick at 0: a fill from the left
+would read as a level rising from -12. The fill has to be transparent rather than the track's
+colour, because it is drawn over the track and both are translucent.
+
 ## The display unit belongs to the receiver
 
 Denon and Marantz receivers have a volume-display setting of their own: `ABS` shows the 0-98

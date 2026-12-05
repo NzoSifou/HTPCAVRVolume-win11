@@ -19,13 +19,14 @@ namespace HTPCAVRVolume.AVRDevices
     class AvrStatusEventArgs : EventArgs
     {
         public AvrStatusEventArgs(bool volumeChanged, bool muteChanged, bool external,
-            bool displayUnitChanged = false, bool zonesChanged = false)
+            bool displayUnitChanged = false, bool zonesChanged = false, bool channelsChanged = false)
         {
             VolumeChanged = volumeChanged;
             MuteChanged = muteChanged;
             External = external;
             DisplayUnitChanged = displayUnitChanged;
             ZonesChanged = zonesChanged;
+            ChannelsChanged = channelsChanged;
         }
 
         public bool VolumeChanged { get; }
@@ -37,6 +38,9 @@ namespace HTPCAVRVolume.AVRDevices
 
         /// <summary>A zone has appeared, or one has been switched on or off.</summary>
         public bool ZonesChanged { get; }
+
+        /// <summary>The per-channel levels, or which channels there are, have changed.</summary>
+        public bool ChannelsChanged { get; }
 
         /// <summary>True when the change came from the AVR itself: its remote, or its front panel.</summary>
         public bool External { get; }
@@ -114,6 +118,16 @@ namespace HTPCAVRVolume.AVRDevices
         /// one keeps its maximum in the app alone.
         /// </summary>
         void SetZoneLimit(Zone zone, double limit);
+
+        /// <summary>
+        /// The main zone's per-channel trims, in decibels from -12 to +12, in the order the
+        /// receiver lists them: what its remote calls Option > Channel Level. Which channels
+        /// appear depends on the speakers it is set up for.
+        /// </summary>
+        IReadOnlyList<KeyValuePair<string, double>> ChannelLevels { get; }
+
+        /// <summary>Sets one channel's trim, in decibels.</summary>
+        void SetChannelLevel(string channel, double decibels);
 
         double ToDecibels(double volume);
 
